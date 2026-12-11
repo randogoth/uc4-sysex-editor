@@ -2826,7 +2826,12 @@
                 padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
             }
         }
-    </style>
+            /* Web MIDI */
+        .btn.midi-connected { border-color: #3fb950; color: #3fb950; }
+        .midi-steps { margin: 0.75rem 0; padding-left: 1.25rem; line-height: 1.6; }
+        .midi-steps code { font-weight: bold; }
+        .midi-wait { color: var(--text-dim); font-size: 0.9rem; }
+</style>
 </head>
 <body>
     <div id="toastContainer" class="toast-container"></div>
@@ -2866,6 +2871,10 @@
             </div>
             <button class="btn" id="exportBtn" onclick="exportSysEx()" disabled>Export SysEx</button>
             <button class="btn" id="exportJsonBtn" onclick="exportJSON()" disabled>Export JSON</button>
+            <span class="btn-divider"></span>
+            <button class="btn" id="midiConnectBtn" onclick="midiConnect()" title="Connect to the UC4 over Web MIDI (Chrome/Edge/Opera)">Connect UC4</button>
+            <button class="btn" id="midiReceiveBtn" onclick="midiReceive()" disabled title="Back up all setups from the UC4">⇩ From UC4</button>
+            <button class="btn" id="midiSendBtn" onclick="midiSend()" disabled title="Write all setups to the UC4">⇧ To UC4</button>
             <span class="btn-divider"></span>
             <button class="btn" id="undoBtn" onclick="undo()" disabled title="Undo (Ctrl+Z)">↶ Undo</button>
             <button class="btn" id="redoBtn" onclick="redo()" disabled title="Redo (Ctrl+Y)">↷ Redo</button>
@@ -5689,6 +5698,144 @@ Acc: ${accs[data.acc] || '?'}, Display: ${disps[data.display] || '?'}`;
         }
         
         // ============================================================
+        // Web MIDI: back up / restore all setups directly on the UC4
+        // ============================================================
+        // The UC4 has no dump-request command, so both directions need one
+        // action on the device (Setup mode: hold encoder 8 = SndA, encoder 7 = rEc).
+        // USB MIDI has flow control, so the dump is sent as one SysEx message.
+        
+        const midi = { access: null, input: null, output: null, receiving: false, rx: null, dialog: null };
+        
+        async function midiConnect() {
+            if (!navigator.requestMIDIAccess) {
+                showToast('This browser has no Web MIDI. Use Chrome, Edge or Opera (page must be served from localhost or https).', 'error');
+                return;
+            }
+            try {
+                midi.access = await navigator.requestMIDIAccess({ sysex: true });
+            } catch (err) {
+                showToast('MIDI access denied: ' + err.message, 'error');
+                return;
+            }
+            midi.access.onstatechange = midiFindPorts;
+            midiFindPorts();
+            if (midi.input && midi.output) showToast(`Connected: ${midi.output.name}`, 'success');
+            else showToast('No UC4 found. Plug it in; it connects automatically.', 'warning');
+        }
+        
+        function midiFindPorts() {
+            if (!midi.access) return;
+            const find = (ports) => [...ports.values()].find(p => /UC4/i.test(p.name) && p.state === 'connected') || null;
+            const input = find(midi.access.inputs);
+            if (midi.input && midi.input !== input) midi.input.onmidimessage = null;
+            midi.input = input;
+            midi.output = find(midi.access.outputs);
+            if (midi.input) midi.input.onmidimessage = midiOnMessage;
+            midiUpdateUI();
+        }
+        
+        function midiUpdateUI() {
+            const ok = !!(midi.input && midi.output);
+            const btn = document.getElementById('midiConnectBtn');
+            btn.textContent = ok ? '● UC4' : (midi.access ? '○ UC4' : 'Connect UC4');
+            btn.classList.toggle('midi-connected', ok);
+            btn.title = ok ? `Connected: ${midi.output.name}` : 'Connect to the UC4 over Web MIDI';
+            document.getElementById('midiReceiveBtn').disabled = !ok;
+            document.getElementById('midiSendBtn').disabled = !ok;
+        }
+        
+        function midiDialog(title, bodyHtml, buttons) {
+            midiCloseDialog();
+            const overlay = document.createElement('div');
+            overlay.className = 'modal-overlay';
+            overlay.innerHTML = `<div class="modal-dialog"><h3>${title}</h3>${bodyHtml}
+                <div class="modal-actions">${buttons.map((b, i) =>
+                    `<button class="btn${b.primary ? ' btn-primary' : ''}" data-i="${i}">${b.label}</button>`).join('')}</div></div>`;
+            overlay.querySelectorAll('button[data-i]').forEach(el => {
+                el.onclick = () => buttons[+el.dataset.i].onClick();
+            });
+            document.body.appendChild(overlay);
+            midi.dialog = overlay;
+        }
+        
+        function midiCloseDialog() {
+            if (midi.dialog) { midi.dialog.remove(); midi.dialog = null; }
+        }
+        
+        function midiReceive() {
+            if (isModified && !confirm('Replace your current (unsaved) edits with the setups from the UC4?')) return;
+            midi.receiving = true;
+            midi.rx = null;
+            midiDialog('Back up from UC4', `
+                <ol class="midi-steps">
+                    <li>On the UC4 hold <code>Shift</code> and press <code>Edit</code> twice (red Setup LED on).</li>
+                    <li>Hold the <code>encoder 8</code> push button until the bars finish: <code>SndA</code>, the display counts <code>Sn00…Sn99</code>.</li>
+                    <li>Press <code>Edit</code> to leave setup mode.</li>
+                </ol>
+                <p class="midi-wait">Waiting for the dump…</p>`,
+                [{ label: 'Cancel', onClick: () => { midi.receiving = false; midiCloseDialog(); } }]);
+        }
+        
+        function midiOnMessage(e) {
+            if (!midi.receiving) return;
+            const d = e.data;
+            // Browsers normally deliver a whole SysEx message at once; also
+            // accept it in pieces.
+            if (d[0] === 0xF0) midi.rx = [d];
+            else if (midi.rx && (d[0] < 0x80 || d[0] === 0xF7)) midi.rx.push(d);
+            else return;
+            if (d[d.length - 1] !== 0xF7) return;
+            
+            const len = midi.rx.reduce((a, c) => a + c.length, 0);
+            const bytes = new Uint8Array(len);
+            let o = 0;
+            for (const c of midi.rx) { bytes.set(c, o); o += c.length; }
+            midi.rx = null;
+            
+            // tags 1/2: [0x40|tag][0x20|hi][0x10|lo]; device 0x06 = UC4, type 3 = all setups
+            const tag = (i) => ((bytes[i + 1] & 0x0F) << 4) | (bytes[i + 2] & 0x0F);
+            if (bytes[4] !== 0x41 || tag(4) !== 0x06) return;   // not a UC4 dump, keep waiting
+            if (bytes[7] !== 0x42 || tag(7) !== 0x03) {
+                showToast('Got a single-setup dump (Sndc). Use SndA (encoder 8) to send all setups.', 'warning');
+                return;
+            }
+            midi.receiving = false;
+            midiCloseDialog();
+            const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+            if (loadSysexBytes(bytes, `UC4 backup ${stamp}`)) {
+                showToast(`Received all setups from the UC4 (${len.toLocaleString()} bytes). Export SysEx to keep a backup file.`, 'success');
+            }
+        }
+        
+        function midiSend() {
+            if (!rawBuffer) {
+                showToast('Nothing to send: import or receive setups first.', 'warning');
+                return;
+            }
+            midiDialog('Write all setups to UC4', `
+                <p>This overwrites <b>all 18 setups</b> on the UC4.</p>
+                <ol class="midi-steps">
+                    <li>On the UC4 hold <code>Shift</code> and press <code>Edit</code> twice (red Setup LED on).</li>
+                    <li>Hold the <code>encoder 7</code> push button until the bars finish: display shows <code>rEc</code>.</li>
+                    <li>Click <b>Send</b>. The UC4 counts <code>rc00…rc99</code>, then shows <code>SE..</code>.
+                        <code>Err</code>: tap Shift, start rEc again and resend.</li>
+                </ol>`,
+                [{ label: 'Cancel', onClick: midiCloseDialog },
+                 { label: 'Send', primary: true, onClick: () => {
+                     midiCloseDialog();
+                     if (!midi.output) { showToast('UC4 not connected', 'error'); return; }
+                     finalizeChecksums();
+                     try {
+                         midi.output.send(rawBuffer);
+                     } catch (err) {
+                         showToast('Send failed: ' + err.message, 'error');
+                         return;
+                     }
+                     showToast(`Sent ${rawBuffer.length.toLocaleString()} bytes. The UC4 shows SE.. when it has stored them.`, 'success');
+                 } }]);
+        }
+        
+        // ============================================================
         // File Operations
         // ============================================================
         
@@ -5698,16 +5845,25 @@ Acc: ${accs[data.acc] || '?'}, Display: ${disps[data.display] || '?'}`;
             
             try {
                 const buffer = await file.arrayBuffer();
-                const bytes = new Uint8Array(buffer);
-                
+                loadSysexBytes(new Uint8Array(buffer), file.name);
+            } catch (err) {
+                showError(ErrorCode.FILE_READ_FAILED, 'Error loading file: ' + err.message);
+            }
+            
+            e.target.value = '';
+        });
+        
+        // Load a complete "send all setups" dump (from a file or received via Web MIDI).
+        // Returns true when the dump was valid and loaded.
+        function loadSysexBytes(bytes, sourceName) {
                 // Log the load attempt
-                logAction(Action.LOAD_SYSEX, { filename: file.name, bytes: bytes.length });
+                logAction(Action.LOAD_SYSEX, { filename: sourceName, bytes: bytes.length });
                 
                 // Validate using unified function
                 const validation = validateSyx(bytes);
                 if (!validation.valid) {
                     showError(validation.code, validation.message, validation.detail);
-                    return;
+                    return false;
                 }
                 
                 rawBuffer = bytes;
@@ -5754,8 +5910,8 @@ Acc: ${accs[data.acc] || '?'}, Display: ${disps[data.display] || '?'}`;
                 updateGroupTabs('encoderGroupTabs', 0);
                 updateGroupTabs('faderGroupTabs', 0);
                 updateGroupNames();
-                updateStatus('loaded', `Loaded: ${file.name}`);
-                document.getElementById('fileInfo').textContent = `${file.name} (${rawBuffer.length.toLocaleString()} bytes)`;
+                updateStatus('loaded', `Loaded: ${sourceName}`);
+                document.getElementById('fileInfo').textContent = `${sourceName} (${rawBuffer.length.toLocaleString()} bytes)`;
                 
                 // Build initial conflict map
                 rebuildConflictMap();
@@ -5765,27 +5921,27 @@ Acc: ${accs[data.acc] || '?'}, Display: ${disps[data.display] || '?'}`;
                 afterSetupStateMutation(allSetups);
                 
                 renderFocusedView();
-            } catch (err) {
-                showError(ErrorCode.FILE_READ_FAILED, 'Error loading file: ' + err.message);
+                return true;
+        }
+        
+        // Recalculate all dirty bank checksums in rawBuffer (before export or MIDI send)
+        function finalizeChecksums() {
+            // dirtyBanks contains "${setupIdx}-${actualSecId}-${actualBank}"
+            for (const key of dirtyBanks) {
+                const [, secId, bank] = key.split('-').map(Number);
+                const sec = sectionIndex[secId];
+                if (sec && sec[bank]) {
+                    recalcBankChecksum(rawBuffer, sec[bank].dataOffset);
+                }
             }
-            
-            e.target.value = '';
-        });
+            dirtyBanks.clear();
+        }
         
         function exportSysEx() {
             if (!rawBuffer) return;
             
             promptFilename('uc4_edited.syx', 'Export SysEx', (filename) => {
-                // Recalculate all dirty checksums
-                // dirtyBanks contains "${setupIdx}-${actualSecId}-${actualBank}"
-                for (const key of dirtyBanks) {
-                    const [, secId, bank] = key.split('-').map(Number);
-                    const sec = sectionIndex[secId];
-                    if (sec && sec[bank]) {
-                        recalcBankChecksum(rawBuffer, sec[bank].dataOffset);
-                    }
-                }
-                dirtyBanks.clear();
+                finalizeChecksums();
                 
                 const blob = new Blob([rawBuffer], { type: 'application/octet-stream' });
                 const url = URL.createObjectURL(blob);

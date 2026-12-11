@@ -34,6 +34,26 @@ A web-based configuration editor for the **Faderfox UC4** MIDI controller. Edit 
 
 ---
 
+## Web MIDI (this fork)
+
+Back up and restore all 18 setups directly, without a SysEx librarian
+(Chrome, Edge or Opera; the page must be served from localhost or https):
+
+```
+./serve.sh            # http://localhost:8404/
+```
+
+1. **Connect UC4** — allow MIDI + SysEx access; the button turns green (● UC4).
+2. **⇩ From UC4** — on the UC4: Shift + Edit twice, hold encoder 8 (SndA).
+   The setups load into the editor; Export SysEx keeps a backup file.
+3. **⇧ To UC4** — on the UC4: Shift + Edit twice, hold encoder 7 (rEc),
+   then click Send. Overwrites all 18 setups.
+
+The UC4 has no dump-request command, so both directions need that one step
+on the device. Test with a mocked UC4: `node tests/webmidi_test.mjs <chromium>`.
+
+---
+
 ## Quick Start
 
 ```
