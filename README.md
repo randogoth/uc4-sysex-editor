@@ -2,7 +2,7 @@
 
 A web-based configuration editor for the **Faderfox UC4** MIDI controller. Edit all 18 setups, 8 groups, and every parameter without navigating the hardware menus.
 
-**[→ Open Editor](index.html)** · **[→ Usage Guide](UC4_EDITOR_GUIDE.html)**
+**[→ Open Editor](https://randogoth.github.io/uc4-sysex-editor/)** · **[→ Usage Guide](https://randogoth.github.io/uc4-sysex-editor/UC4_EDITOR_GUIDE.html)**
 
 ---
 
@@ -228,7 +228,7 @@ The editor mirrors this with separate group selectors. Use **🔗 Link** to sync
 
 ## Documentation
 
-- **[Usage Guide](UC4_EDITOR_GUIDE.html)** — Complete walkthrough with examples
+- **[Usage Guide](https://randogoth.github.io/uc4-sysex-editor/UC4_EDITOR_GUIDE.html)** — Complete walkthrough with examples
 - **[HOWTO](HOWTO.md)** — Practical workflows for common tasks
 - **[UC4 SysEx Protocol](UC4_SYSEX_PROTOCOL_COMPLETE.md)** — Technical protocol details
 - **[Editor Specification](SPECIFICATION.md)** — Technical specification
